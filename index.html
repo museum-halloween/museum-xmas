@@ -7,7 +7,6 @@
 
   <script>
     try {
-      localStorage.removeItem('xmas_redeemed_locked');
       if (window.location.search.includes('reset=1')) {
         localStorage.clear();
         history.replaceState(null, '', window.location.pathname);
@@ -17,8 +16,7 @@
 
   <script charset="utf-8" src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>
   <script src="https://cdn.tailwindcss.com"></script>
-  <!-- 載入本地手勢 AI 引擎 (MediaPipe Hands) -->
-  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous" defer></script>
+  <!-- 延遲載入手勢 AI 引擎，避免卡住網頁開啟速度 -->
   <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous" defer></script>
 
   <style>
@@ -34,19 +32,18 @@
 </head>
 <body class="bg-xmas min-h-screen text-slate-800 pb-16">
 
-  <!-- 載入遮罩 -->
-  <div id="loading-mask" class="fixed inset-0 bg-slate-900/95 flex flex-col items-center justify-center z-50 text-white transition-opacity duration-300">
-    <div class="animate-spin rounded-full h-12 w-12 border-4 border-amber-400 border-t-transparent mb-4"></div>
-    <div class="text-sm font-bold tracking-wider">正在連線試算表資料庫...</div>
+  <!-- 輕量化頂部狀態條（取代原本卡死畫面的全黑遮罩） -->
+  <div id="sync-banner" class="bg-amber-500/95 text-slate-900 text-xs font-bold py-1.5 px-4 text-center sticky top-0 z-40 shadow transition-all duration-300">
+    🔄 正在驗證 LINE 帳號與同步進度...
   </div>
 
-  <header class="pt-6 pb-4 px-4 text-center text-white">
+  <header class="pt-5 pb-4 px-4 text-center text-white">
     <div class="inline-block bg-red-600 text-white text-xs px-3 py-1 rounded-full font-bold uppercase tracking-wider mb-2">
       2026 聖誕限定活動
     </div>
     <h1 class="text-2xl font-black tracking-wide text-amber-300">幻覺博物館｜聖誕尋影任務</h1>
     <p class="text-xs text-emerald-100 mt-1">模仿指定手勢，拍照驗證通關！</p>
-    <div id="user-info" class="mt-2 text-xs font-bold text-amber-200">連線中...</div>
+    <div id="user-info" class="mt-2 text-xs font-bold text-amber-200">準備中...</div>
   </header>
 
   <main class="max-w-md mx-auto px-4 space-y-4">
@@ -78,7 +75,7 @@
         </div>
         <p class="text-xs text-gray-500 mb-2">請尋找對應展品，並比出相同手勢拍照驗證！</p>
         <input type="file" id="file-1" accept="image/*" capture="environment" class="hidden" onchange="processHandGesture(1, event)">
-        <button id="btn-1" onclick="document.getElementById('file-1').click()" class="w-full py-2.5 bg-red-600 hover:bg-red-700 text-white font-bold rounded-xl text-sm transition">
+        <button id="btn-1" onclick="triggerCamera(1)" class="w-full py-2.5 bg-red-600 hover:bg-red-700 text-white font-bold rounded-xl text-sm transition">
           📸 拍照驗證五指手掌
         </button>
         <div id="result-1" class="text-xs mt-2 font-medium hidden"></div>
@@ -99,7 +96,7 @@
         </div>
         <p class="text-xs text-gray-500 mb-2">請尋找對應展品，並比出相同手勢拍照驗證！</p>
         <input type="file" id="file-2" accept="image/*" capture="environment" class="hidden" onchange="processHandGesture(2, event)">
-        <button id="btn-2" onclick="document.getElementById('file-2').click()" class="w-full py-2.5 bg-red-600 hover:bg-red-700 text-white font-bold rounded-xl text-sm transition">
+        <button id="btn-2" onclick="triggerCamera(2)" class="w-full py-2.5 bg-red-600 hover:bg-red-700 text-white font-bold rounded-xl text-sm transition">
           📸 拍照驗證剪刀手
         </button>
         <div id="result-2" class="text-xs mt-2 font-medium hidden"></div>
@@ -120,7 +117,7 @@
         </div>
         <p class="text-xs text-gray-500 mb-2">請尋找對應展品，並比出相同手勢拍照驗證！</p>
         <input type="file" id="file-3" accept="image/*" capture="environment" class="hidden" onchange="processHandGesture(3, event)">
-        <button id="btn-3" onclick="document.getElementById('file-3').click()" class="w-full py-2.5 bg-red-600 hover:bg-red-700 text-white font-bold rounded-xl text-sm transition">
+        <button id="btn-3" onclick="triggerCamera(3)" class="w-full py-2.5 bg-red-600 hover:bg-red-700 text-white font-bold rounded-xl text-sm transition">
           📸 拍照驗證握拳
         </button>
         <div id="result-3" class="text-xs mt-2 font-medium hidden"></div>
@@ -144,7 +141,7 @@
       <div class="my-4 py-4 px-3 bg-red-50 border-2 border-dashed border-red-400 rounded-xl">
         <div class="text-xs font-bold text-red-500">獲得獎項</div>
         <div id="display-prize-name" class="text-2xl font-black text-red-600 tracking-wide mt-1">
-          讀取中...
+          聖誕限定好禮
         </div>
         <div id="live-timer" class="text-[10px] text-gray-400 mt-2 font-mono"></div>
       </div>
@@ -168,43 +165,101 @@
   <script>
     const LIFF_ID = "2012399222-o6pnLa8F";
     const GAS_API_URL = "https://script.google.com/macros/s/AKfycbyHF38bM4TQJ2_te8CrNJNvjYYjIsjqUaQpKozzsh2mZd-mveBEKzMt6nvGRAziekbD/exec";
+    const LOCAL_CACHE_KEY = "xmas_museum_state_v2";
 
     let currentUserId = null;
     let currentUserName = null;
+    let isLiffReady = false;
     let userState = { task1: false, task2: false, task3: false, allCleared: false, redeemed: false, prize: '', redeemTime: '' };
     let mpHands = null;
+    let pendingUploadQueue = [];
 
+    // 1. 優先讀取手機本地快取，確保重整網頁進度絕對不會消失
+    function loadLocalState() {
+      try {
+        const saved = localStorage.getItem(LOCAL_CACHE_KEY);
+        if (saved) {
+          const parsed = JSON.parse(saved);
+          userState = { ...userState, ...parsed };
+          renderUI();
+        }
+      } catch (e) {}
+    }
+
+    function saveLocalState() {
+      try {
+        localStorage.setItem(LOCAL_CACHE_KEY, JSON.stringify(userState));
+      } catch (e) {}
+    }
+
+    // 2. 帶超時保護的後端連線（超過 8 秒自動放棄等待，不卡死介面）
+    async function callBackend(payload, timeoutMs = 8000) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        const resp = await fetch(GAS_API_URL, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify(payload),
+          signal: controller.signal
+        });
+        clearTimeout(timer);
+        return await resp.json();
+      } catch (e) {
+        clearTimeout(timer);
+        throw e;
+      }
+    }
+
+    // 3. 按需初始化 MediaPipe（直到客人真的按下拍照才載入，不拖慢進場速度）
     function getMediaPipe() {
       if (mpHands) return Promise.resolve(mpHands);
-      return new Promise((resolve) => {
-        const hands = new Hands({
-          locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
-        });
-        hands.setOptions({
-          maxNumHands: 1,
-          modelComplexity: 1,
-          minDetectionConfidence: 0.3,
-          minTrackingConfidence: 0.3
-        });
-        mpHands = hands;
-        resolve(hands);
+      return new Promise((resolve, reject) => {
+        let retry = 0;
+        const waitEngine = setInterval(() => {
+          if (typeof Hands !== 'undefined') {
+            clearInterval(waitEngine);
+            const hands = new Hands({
+              locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+            });
+            hands.setOptions({
+              maxNumHands: 1,
+              modelComplexity: 0, // 0 為輕量高速版，手機辨識速度快一倍且不發燙
+              minDetectionConfidence: 0.3,
+              minTrackingConfidence: 0.3
+            });
+            mpHands = hands;
+            resolve(hands);
+          } else if (++retry > 30) {
+            clearInterval(waitEngine);
+            reject(new Error("手勢引擎載入逾時，請確認網路連線"));
+          }
+        }, 200);
       });
     }
 
-    async function callBackend(payload) {
-      const resp = await fetch(GAS_API_URL, {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify(payload)
-      });
-      return await resp.json();
+    function triggerCamera(taskIndex) {
+      if (!isLiffReady || !currentUserId) {
+        alert("正在驗證 LINE 登入狀態，請稍候 1～2 秒再點擊拍照！");
+        return;
+      }
+      if (userState.redeemed) {
+        alert("此 LINE 帳號已完成過活動並領取獎項，每人限參加一次！");
+        return;
+      }
+      document.getElementById('file-' + taskIndex).click();
     }
 
     window.onload = function() {
+      // 立刻顯示本地快取畫面（0 延遲秒開）
+      loadLocalState();
+
       setInterval(() => {
         const timerEl = document.getElementById('live-timer');
         if (timerEl) timerEl.innerText = '憑證驗證時間：' + new Date().toLocaleTimeString();
       }, 1000);
+
+      const banner = document.getElementById('sync-banner');
 
       liff.init({ liffId: LIFF_ID }).then(async () => {
         if (!liff.isLoggedIn()) {
@@ -213,28 +268,51 @@
           const profile = await liff.getProfile();
           currentUserId = profile.userId;
           currentUserName = profile.displayName;
+          isLiffReady = true;
           document.getElementById('user-info').innerText = `你好，${currentUserName}！`;
+          banner.innerText = "✓ LINE 已連線，正在同步雲端紀錄...";
 
           await syncProgress();
-          document.getElementById('loading-mask').classList.add('hidden');
+          banner.classList.add('hidden');
         }
       }).catch(err => {
-        alert("LIFF 連線失敗：" + err.message);
-        document.getElementById('loading-mask').classList.add('hidden');
+        banner.className = "bg-red-600 text-white text-xs font-bold py-1.5 px-4 text-center sticky top-0 z-40";
+        banner.innerText = "⚠️ LINE 驗證較慢，請確認網路訊號或重新整理";
       });
     };
 
     async function syncProgress() {
       if (!currentUserId) return;
       try {
-        const res = await callBackend({ action: 'getProgress', userId: currentUserId, userName: currentUserName });
+        const res = await callBackend({ action: 'getProgress', userId: currentUserId, userName: currentUserName }, 8000);
         if (res) {
-          userState = res;
+          // 合併雲端與本地進度（取最完整進度，防止網路延遲蓋掉剛過關的紀錄）
+          userState.task1 = Boolean(res.task1 || userState.task1);
+          userState.task2 = Boolean(res.task2 || userState.task2);
+          userState.task3 = Boolean(res.task3 || userState.task3);
+          userState.allCleared = userState.task1 && userState.task2 && userState.task3;
+          userState.redeemed = Boolean(res.redeemed);
+          if (res.prize) userState.prize = res.prize;
+          if (res.redeemTime) userState.redeemTime = res.redeemTime;
+
+          saveLocalState();
           renderUI();
+          flushPendingUploads();
         }
       } catch (e) {
-        console.error("同步失敗:", e);
+        console.warn("背景同步逾時，已保留本地進度:", e);
       }
+    }
+
+    // 補傳因網路不穩尚未傳送成功的過關紀錄
+    async function flushPendingUploads() {
+      if (pendingUploadQueue.length === 0 || !currentUserId) return;
+      const item = pendingUploadQueue[0];
+      try {
+        await callBackend(item, 10000);
+        pendingUploadQueue.shift();
+        if (pendingUploadQueue.length > 0) flushPendingUploads();
+      } catch (e) {}
     }
 
     function renderUI() {
@@ -279,9 +357,6 @@
           btn.className = "w-full py-2.5 bg-red-600 hover:bg-red-700 text-white font-bold rounded-xl text-sm transition";
           btn.innerText = (i === 1 ? "📸 拍照驗證五指手掌" : (i === 2 ? "📸 拍照驗證剪刀手" : "📸 拍照驗證握拳"));
           btn.disabled = false;
-
-          resDiv.className = "hidden";
-          resDiv.innerText = "";
         }
       });
 
@@ -303,7 +378,6 @@
       return Math.hypot(p1.x - p2.x, p1.y - p2.y);
     }
 
-    // 計算手指筆直度 (直線長度 / 關節折線總長)
     function getFingerStraightness(mcpIdx, pipIdx, dipIdx, tipIdx, landmarks) {
       const d1 = dist(landmarks[mcpIdx], landmarks[pipIdx]);
       const d2 = dist(landmarks[pipIdx], landmarks[dipIdx]);
@@ -315,14 +389,13 @@
 
     function checkGestureGeometry(taskIndex, landmarks) {
       const wrist = landmarks[0];
-      const palmSize = dist(landmarks[0], landmarks[9]); // 手腕到中指關節
+      const palmSize = dist(landmarks[0], landmarks[9]);
 
       const indexStraight = getFingerStraightness(5, 6, 7, 8, landmarks);
       const middleStraight = getFingerStraightness(9, 10, 11, 12, landmarks);
       const ringStraight = getFingerStraightness(13, 14, 15, 16, landmarks);
       const pinkyStraight = getFingerStraightness(17, 18, 19, 20, landmarks);
 
-      // 判定手指是否往外伸展 (指尖需明顯越過指骨關節且筆直)
       const isExtended = (tipIdx, mcpIdx, straightness) => {
         const dTipWrist = dist(landmarks[tipIdx], wrist);
         const dMcpWrist = dist(landmarks[mcpIdx], wrist);
@@ -335,7 +408,6 @@
       const ringOpen = isExtended(16, 13, ringStraight);
       const pinkyOpen = isExtended(20, 17, pinkyStraight);
 
-      // 大拇指外展判斷
       const dThumb23 = dist(landmarks[2], landmarks[3]);
       const dThumb34 = dist(landmarks[3], landmarks[4]);
       const thumbStraight = (dThumb23 + dThumb34 > 0) ? (dist(landmarks[2], landmarks[4]) / (dThumb23 + dThumb34)) : 0;
@@ -351,7 +423,6 @@
                         (ringOpen ? 1 : 0) + 
                         (pinkyOpen ? 1 : 0);
 
-      // --- 關卡幾何審核 ---
       if (taskIndex === 1) {
         if (openCount === 5) return { passed: true };
         if (!thumbOpen && openCount === 4) return { passed: false, reason: "大拇指未張開（不可比4），請伸出五指！" };
@@ -363,24 +434,10 @@
         return { passed: false, reason: "手勢不符，請伸出食指與中指比出 YA！" };
       } 
       else if (taskIndex === 3) {
-        // ★ 任務三握拳（徹底修復透視盲點） ★
+        if (middleOpen) return { passed: false, reason: "偵測到中指伸出，請緊握拳頭！" };
+        if (indexOpen || ringOpen || pinkyOpen) return { passed: false, reason: "偵測到有手指伸出，請完全緊握拳頭！" };
+        if (thumbOpen) return { passed: false, reason: "大拇指請收攏（勿比讚），請握成緊閉拳頭！" };
 
-        // 1. 嚴禁比中指
-        if (middleOpen) {
-          return { passed: false, reason: "偵測到中指伸出，請緊握拳頭！" };
-        }
-
-        // 2. 嚴禁伸出其他任何手指（食指、無名指、小指）
-        if (indexOpen || ringOpen || pinkyOpen) {
-          return { passed: false, reason: "偵測到有手指伸出，請完全緊握拳頭！" };
-        }
-
-        // 3. 嚴禁比讚（大拇指獨立豎立展開）
-        if (thumbOpen) {
-          return { passed: false, reason: "大拇指請收攏（勿比讚），請握成緊閉拳頭！" };
-        }
-
-        // 4. 四指指尖皆收於關節內（指尖到手腕距離未暴增）
         const d8 = dist(landmarks[8], wrist) / dist(landmarks[5], wrist);
         const d12 = dist(landmarks[12], wrist) / dist(landmarks[9], wrist);
         const d16 = dist(landmarks[16], wrist) / dist(landmarks[13], wrist);
@@ -389,7 +446,6 @@
         if (d8 < 1.18 && d12 < 1.18 && d16 < 1.18 && d20 < 1.18) {
           return { passed: true };
         }
-
         return { passed: false, reason: "請將四根手指完全握緊收進掌心！" };
       }
 
@@ -397,31 +453,36 @@
     }
 
     async function processHandGesture(taskIndex, event) {
-      if (userState.redeemed) {
-        alert("此 LINE 帳號已完成過活動並領取獎項，每人限參加一次！");
-        return;
-      }
-
       const file = event.target.files[0];
       if (!file) return;
 
       const btn = document.getElementById('btn-' + taskIndex);
       const resDiv = document.getElementById('result-' + taskIndex);
-      btn.innerText = "手機正即時運算手勢中...";
+      btn.innerText = "正在辨識手勢中...";
       btn.disabled = true;
       resDiv.className = "text-xs mt-2 font-medium text-amber-600 block";
-      resDiv.innerText = "正在分析手部動作...";
+      resDiv.innerText = "正在分析手部動作，請稍候...";
 
-      const hands = await getMediaPipe();
+      let hands;
+      try {
+        hands = await getMediaPipe();
+      } catch (err) {
+        resDiv.className = "text-xs mt-2 font-medium text-red-600 block";
+        resDiv.innerText = "❌ " + err.message;
+        btn.innerText = "📸 重新拍攝驗證";
+        btn.disabled = false;
+        return;
+      }
 
       const reader = new FileReader();
       reader.onload = function(e) {
         const img = new Image();
         img.onload = async function() {
+          // 辨識用畫布（480px 兼顧準確度與手機運算速度）
           const canvas = document.createElement('canvas');
           let width = img.width;
           let height = img.height;
-          const maxDim = 640;
+          const maxDim = 480;
 
           if (width > maxDim || height > maxDim) {
             if (width > height) {
@@ -437,7 +498,18 @@
           const ctx = canvas.getContext('2d');
           ctx.drawImage(img, 0, 0, width, height);
 
-          const imageBase64 = canvas.toDataURL('image/jpeg', 0.8);
+          // 雲端備份用超輕量縮圖（300px + 0.5 畫質，傳輸體積縮小 75%，徹底解決試算表塞車）
+          const thumbCanvas = document.createElement('canvas');
+          const thumbMax = 300;
+          let tW = width, tH = height;
+          if (tW > thumbMax || tH > thumbMax) {
+            if (tW > tH) { tH = Math.round((tH * thumbMax) / tW); tW = thumbMax; }
+            else { tW = Math.round((tW * thumbMax) / tH); tH = thumbMax; }
+          }
+          thumbCanvas.width = tW;
+          thumbCanvas.height = tH;
+          thumbCanvas.getContext('2d').drawImage(img, 0, 0, tW, tH);
+          const imageBase64 = thumbCanvas.toDataURL('image/jpeg', 0.5);
 
           hands.onResults((results) => {
             if (!results.multiHandLandmarks || results.multiHandLandmarks.length === 0) {
@@ -451,18 +523,29 @@
             const verdict = checkGestureGeometry(taskIndex, results.multiHandLandmarks[0]);
 
             if (verdict.passed) {
+              // 立即更新畫面與手機快取（客人 0 等待）
               userState['task' + taskIndex] = true;
               userState.allCleared = userState.task1 && userState.task2 && userState.task3;
+              saveLocalState();
               renderUI();
 
-              callBackend({ 
-                action: 'recordSuccess', 
-                userId: currentUserId, 
+              // 背景非同步上傳試算表（若網路暫時不穩會自動排隊補傳）
+              const payload = {
+                action: 'recordSuccess',
+                userId: currentUserId,
+                userName: currentUserName,
                 taskIndex: taskIndex,
-                imageBase64: imageBase64 
-              }).then(res => {
-                if (res && res.success === false) alert(res.message);
-                syncProgress();
+                imageBase64: imageBase64
+              };
+
+              callBackend(payload, 10000).then(res => {
+                if (res && res.prize) {
+                  userState.prize = res.prize;
+                  saveLocalState();
+                  renderUI();
+                }
+              }).catch(() => {
+                pendingUploadQueue.push(payload);
               });
             } else {
               resDiv.className = "text-xs mt-2 font-medium text-red-600 block";
@@ -480,21 +563,33 @@
     }
 
     function handleStaffConfirm() {
+      if (!currentUserId) {
+        alert("尚未取得 LINE 帳號資訊，請稍候再試！");
+        return;
+      }
       if (!confirm("【工作人員確認】\n確認已發放禮物給遊客？點擊後本帳號將永久核銷，不可重複領取！")) return;
 
       const btn = document.getElementById('btn-staff-confirm');
       btn.innerText = "核銷中...";
       btn.disabled = true;
 
-      callBackend({ action: 'redeem', userId: currentUserId }).then(res => {
+      callBackend({ action: 'redeem', userId: currentUserId }, 10000).then(res => {
         if (res.success) {
-          alert(`✅ 核銷成功！\n已發放：${res.prize}\n時間：${res.time}\n\n此帳號活動已正式完成。`);
-          syncProgress();
+          userState.redeemed = true;
+          userState.prize = res.prize || userState.prize;
+          userState.redeemTime = res.time || new Date().toLocaleTimeString();
+          saveLocalState();
+          renderUI();
+          alert(`✅ 核銷成功！\n已發放：${userState.prize}\n時間：${userState.redeemTime}\n\n此帳號活動已正式完成。`);
         } else {
-          alert(res.message);
+          alert(res.message || "核銷失敗，請重試");
           btn.disabled = false;
           btn.innerText = "👉【店員專用】點擊確認兌換此獎項";
         }
+      }).catch(() => {
+        alert("網路連線逾時，請確認網路訊號後再按一次確認兌換！");
+        btn.disabled = false;
+        btn.innerText = "👉【店員專用】點擊確認兌換此獎項";
       });
     }
   </script>
