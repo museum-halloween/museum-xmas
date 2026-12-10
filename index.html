@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <meta name="activity-version" content="2026-12-10-independent-tasks-1">
   <title>幻覺博物館 - 聖誕尋影任務</title>
 
   <script>
@@ -23,6 +24,7 @@
   <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous" defer></script>
 
   <style>
+    .hidden { display: none !important; }
     body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
     .bg-xmas { background: linear-gradient(180deg, #0d3b24 0%, #061c11 100%); }
     .card-glass { background: rgba(255, 255, 255, 0.95); backdrop-filter: blur(10px); }
@@ -124,20 +126,21 @@
     </div>
 
     <div id="card-locked-hint" class="card-glass rounded-2xl p-4 text-center border border-white/30">
-      <div class="text-emerald-800 font-bold text-sm">🔒 聖誕好禮兌換尚未解鎖</div>
-      <p id="progress-summary" class="text-xs text-gray-600 mt-1">目前進度：0 / 3 關。完成 3 項任務即可出示領獎！</p>
+      <div id="locked-title" class="text-emerald-800 font-bold text-sm">🔒 完成三關驗證後即可兌獎</div>
+      <p id="progress-summary" class="text-xs text-gray-600 mt-1">目前進度：0 / 3 關。每關都需拍照並驗證成功。</p>
+      <button id="btn-retry-sync" type="button" onclick="refreshProgress()" class="hidden mt-3 rounded-lg bg-emerald-700 px-4 py-2 text-sm font-bold text-white">重新同步進度</button>
     </div>
 
     <div id="card-prize-certificate" class="hidden bg-gradient-to-b from-amber-100 via-white to-amber-50 rounded-2xl p-6 shadow-2xl border-4 border-amber-400 text-center prize-glow">
       <div class="inline-block bg-red-600 text-white text-[11px] px-3 py-1 rounded-full font-black tracking-wider uppercase mb-2">
         ★ 通關兌獎憑證（每人限換一次） ★
       </div>
-      <h3 class="text-gray-800 font-black text-lg">恭喜完成 3 大聖誕手勢任務！</h3>
+      <h3 id="certificate-title" class="text-gray-800 font-black text-lg">恭喜完成 3 大聖誕手勢任務！</h3>
       <p class="text-xs text-gray-500 mt-0.5">請向出口工作人員出示此畫面與社群打卡紀錄</p>
 
       <div class="my-4 py-4 px-3 bg-red-50 border-2 border-dashed border-red-400 rounded-xl">
         <div class="text-xs font-bold text-red-500">獲得獎項</div>
-        <div id="display-prize-name" class="text-2xl font-black text-red-600 tracking-wide mt-1">待櫃檯確認</div>
+        <div id="display-prize-name" class="text-2xl font-black text-red-600 tracking-wide mt-1"></div>
         <div id="live-timer" class="text-[10px] text-gray-400 mt-2 font-mono"></div>
       </div>
 
@@ -149,84 +152,236 @@
         【店員專用】確認打卡並核銷
       </button>
 
+      <p id="redeem-status" role="status" class="mt-3 text-xs font-bold text-emerald-800"></p>
       <div id="redeemed-success-box" class="hidden mt-3 p-3 bg-gray-100 border border-gray-300 rounded-xl text-xs text-gray-600">
-        <div class="font-bold text-gray-800">✅ 此帳號已核銷</div>
+        <div id="redeemed-success-title" class="font-bold text-gray-800">✅ 此帳號已核銷</div>
         <div id="display-redeem-time" class="text-[11px] text-gray-500 mt-0.5"></div>
       </div>
     </div>
   </main>
 
   <script>
-    const LIFF_ID = "2012399222-o6pnLa8F";
-    const GAS_API_URL = "https://script.google.com/macros/s/AKfycbyHF38bM4TQJ2_te8CrNJNvjYYjIsjqUaQpKozzsh2mZd-mveBEKzMt6nvGRAziekbD/exec";
-    const LOCAL_CACHE_KEY = "xmas_museum_state_v2";
-
-    let currentUserId = null;
-    let currentUserName = null;
-    let isLiffReady = false;
-    let mpHands = null;
-    let checkingRedemption = false;
-    let analyzingGesture = false;
-
+    const LIFF_ID = '2012399222-o6pnLa8F';
+    const GAS_API_URL = 'https://script.google.com/macros/s/AKfycbyHF38bM4TQJ2_te8CrNJNvjYYjIsjqUaQpKozzsh2mZd-mveBEKzMt6nvGRAziekbD/exec';
+    const LOCAL_CACHE_KEY = 'xmas_museum_state_v2';
+    const VALIDATION_VERSION = 'independent-tasks-20261210';
+    const TASKS = [1, 2, 3];
+    const LIMITED_PRIZE = '聖誕限定小禮';
+    const STICKER_PRIZE = '幻覺博物館紋身貼紙';
+    const $ = id => document.getElementById(id);
+    const confirmedTasks = new Set();
+    const validatedTasks = new Set();
     const pendingUploads = new Map();
     const inFlight = new Map();
-    const confirmedTasks = new Set();
-
+    const taskMessages = new Map();
     const userState = {
-      task1: false,
-      task2: false,
-      task3: false,
-      allCleared: false,
-      redeemed: false,
-      prize: '',
-      redeemTime: ''
+      task1: false, task2: false, task3: false,
+      allCleared: false, redeemed: false, prize: '', redeemTime: ''
     };
+    let currentUserId = '', currentUserName = '', isLiffReady = false;
+    let mpHands = null, analyzingTask = 0, syncRequest = null;
+    let redeemBusy = false, checkingRedemption = false, redemptionUnknown = false;
+    let redeemAttempt = 0, justRedeemed = false, certificateShown = false;
+    let awardMessage = '', redemptionMessage = '', lastSyncError = '';
+
+    function isChecked(value) {
+      return value === true || value === 1 || String(value).trim().toLowerCase() === 'true';
+    }
+
+    function prizeName(value) {
+      const name = typeof value === 'string' ? value.trim() : '';
+      if (name === LIMITED_PRIZE || name === '聖誕限定好禮') return LIMITED_PRIZE;
+      return name === STICKER_PRIZE ? STICKER_PRIZE : '';
+    }
 
     function pendingKey(task) {
       return LOCAL_CACHE_KEY + ':' + currentUserId + ':upload:' + task;
     }
 
     function loadLocalState() {
-      try {
-        const saved = JSON.parse(localStorage.getItem(LOCAL_CACHE_KEY + ':' + currentUserId) || '{}');
-        for (const task of [1, 2, 3]) {
-          const pending = JSON.parse(localStorage.getItem(pendingKey(task)) || 'null');
-          if (pending && pending.userId === currentUserId && pending.taskIndex === task) {
-            pendingUploads.set(task, pending);
+      // 舊快取的 task1/task2/task3 不作為通關依據；只恢復驗證後待補傳的照片。
+      for (const task of TASKS) {
+        try {
+          const saved = JSON.parse(localStorage.getItem(pendingKey(task)) || 'null');
+          if (saved && saved.userId === currentUserId && saved.taskIndex === task &&
+              saved.validationVersion === VALIDATION_VERSION &&
+              typeof saved.imageBase64 === 'string' && saved.imageBase64.startsWith('data:image/')) {
+            pendingUploads.set(task, saved);
+            validatedTasks.add(task);
           }
-          userState['task' + task] = pendingUploads.has(task) || saved['task' + task] === true;
-        }
-        userState.allCleared = userState.task1 && userState.task2 && userState.task3;
-        renderUI();
-      } catch (e) {}
-    }
-
-    function saveLocalState() {
-      try {
-        const { task1, task2, task3 } = userState;
-        localStorage.setItem(
-          LOCAL_CACHE_KEY + ':' + currentUserId,
-          JSON.stringify({ task1, task2, task3 })
-        );
-      } catch (e) {}
+        } catch (e) {}
+      }
     }
 
     async function callBackend(payload, timeoutMs = 22000) {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), timeoutMs);
-
       try {
-        const resp = await fetch(GAS_API_URL, {
+        const response = await fetch(GAS_API_URL, {
           method: 'POST',
           headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-          body: JSON.stringify(payload),
-          signal: controller.signal
+          body: JSON.stringify(payload), signal: controller.signal
         });
-        if (!resp.ok) throw new Error('活動後台暫時無法連線');
-        return await resp.json();
-      } finally {
-        clearTimeout(timer);
+        if (!response.ok) throw new Error('活動後台暫時無法連線');
+        return await response.json();
+      } finally { clearTimeout(timer); }
+    }
+
+    function applyServerState(res) {
+      if (!res || typeof res !== 'object') return;
+      // 每一關只接受自己的 taskN 回應，不用 allCleared 一次勾選三關。
+      for (const task of TASKS) {
+        if (isChecked(res['task' + task])) confirmedTasks.add(task);
+        userState['task' + task] = confirmedTasks.has(task);
       }
+      userState.allCleared = TASKS.every(task => confirmedTasks.has(task));
+      const name = prizeName(res.prize);
+      if (name && (!userState.redeemed || isChecked(res.redeemed))) userState.prize = name;
+      if (isChecked(res.redeemed)) {
+        userState.redeemed = true;
+        redemptionUnknown = false;
+        userState.redeemTime = res.redeemTime || res.time || userState.redeemTime;
+      }
+      if (userState.prize) awardMessage = '';
+      else if (userState.allCleared) awardMessage = res.message || '正在取得您的獎品名稱…';
+      renderUI();
+    }
+
+    function syncProgress() {
+      if (!currentUserId) return Promise.resolve(false);
+      if (syncRequest) return syncRequest;
+      const attempt = redeemAttempt;
+      syncRequest = (async () => {
+        try {
+          const res = await callBackend({ action: 'getProgress', userId: currentUserId, userName: currentUserName });
+          if (!res || res.error || res.success === false || res.redeemed == null) {
+            throw new Error(res?.message || '活動後台回應異常，請重新同步。');
+          }
+          if (attempt !== redeemAttempt && !isChecked(res.redeemed)) return false;
+          if (redemptionUnknown && attempt === redeemAttempt && !isChecked(res.redeemed)) {
+            redemptionUnknown = false;
+            redemptionMessage = '尚未核銷，請由店員按「確認打卡並核銷」。';
+          }
+          isLiffReady = true;
+          lastSyncError = '';
+          applyServerState(res);
+          $('sync-banner').classList.add('hidden');
+          return true;
+        } catch (err) {
+          lastSyncError = err.name === 'AbortError' ? '連線逾時，請重新同步。' : err.message;
+          return false;
+        }
+      })().finally(() => { syncRequest = null; renderUI(); });
+      return syncRequest;
+    }
+
+    function queueUpload(payload) {
+      pendingUploads.set(payload.taskIndex, payload);
+      try { localStorage.setItem(pendingKey(payload.taskIndex), JSON.stringify(payload)); } catch (e) {}
+      renderUI();
+      flushPendingUploads();
+    }
+
+    async function sendTask(task, payload) {
+      try {
+        if (!confirmedTasks.has(task)) {
+          // 只在此關照片驗證成功後送出；先登記通關，照片另行補存。
+          const res = await callBackend({
+            action: 'recordSuccess', userId: currentUserId, userName: currentUserName, taskIndex: task
+          });
+          if (!res || !isChecked(res.success) || !isChecked(res['task' + task])) {
+            throw new Error(res?.message || '通關紀錄尚未同步，稍後會自動重試。');
+          }
+          applyServerState(res);
+        }
+        const res = await callBackend(payload, 30000);
+        if (!res || !isChecked(res.success)) throw new Error(res?.message || '照片尚未補存。');
+        applyServerState(res);
+        if (res.photoSaved === false) return;
+        pendingUploads.delete(task);
+        try { localStorage.removeItem(pendingKey(task)); } catch (e) {}
+        taskMessages.delete(task);
+      } catch (err) {
+        taskMessages.set(task, confirmedTasks.has(task)
+          ? '本關已通過，照片恢復連線後會自動補存。'
+          : '照片驗證成功，正在等待連線同步本關進度。');
+      } finally { renderUI(); }
+    }
+
+    function flushPendingUploads() {
+      if (!currentUserId || !isLiffReady) return Promise.resolve([]);
+      for (const [task, payload] of pendingUploads) {
+        if (!inFlight.has(task)) {
+          inFlight.set(task, sendTask(task, payload).finally(() => inFlight.delete(task)));
+        }
+      }
+      return Promise.all(Array.from(inFlight.values()));
+    }
+
+    async function refreshProgress() {
+      if (!currentUserId) { location.reload(); return; }
+      const request = syncProgress();
+      renderUI();
+      if (!await request) awardMessage = lastSyncError || '連線尚未恢復，請重新同步。';
+      flushPendingUploads();
+      renderUI();
+    }
+
+    function canRedeem() {
+      return isLiffReady && userState.allCleared && TASKS.every(task => confirmedTasks.has(task)) &&
+        Boolean(prizeName(userState.prize)) && !userState.redeemed;
+    }
+
+    function renderUI() {
+      const labels = ['', '📸 拍照驗證五指手掌', '📸 拍照驗證剪刀手', '📸 拍照驗證握拳'];
+      let verifiedCount = 0;
+      for (const task of TASKS) {
+        const confirmed = confirmedTasks.has(task);
+        const validated = confirmed || validatedTasks.has(task);
+        if (validated) verifiedCount++;
+        const badge = $('badge-' + task), btn = $('btn-' + task), result = $('result-' + task);
+        badge.className = 'text-xs px-2.5 py-1 rounded-full font-bold shrink-0 ' +
+          (validated ? 'bg-emerald-100 text-emerald-700' : 'bg-gray-200 text-gray-600');
+        badge.innerText = confirmed ? '✓ 已通過' : validated ? '同步中' : '未完成';
+        btn.className = 'w-full py-2.5 text-white font-bold rounded-xl text-sm transition ' +
+          (validated ? 'bg-emerald-600' : 'bg-red-600 hover:bg-red-700');
+        btn.disabled = !isLiffReady || Boolean(analyzingTask) || validated || userState.redeemed;
+        btn.innerText = analyzingTask === task ? '正在辨識本關手勢…' : confirmed ? '✓ 本關已通過'
+          : validated ? '✓ 驗證成功，正在同步' : labels[task];
+        result.innerText = taskMessages.get(task) || '';
+        result.className = 'text-xs mt-2 font-medium text-red-700' + (result.innerText ? '' : ' hidden');
+      }
+      const ready = canRedeem();
+      const showCertificate = ready || (userState.redeemed && Boolean(prizeName(userState.prize)));
+      $('display-prize-name').innerText = prizeName(userState.prize);
+      $('task-group').classList.toggle('hidden', userState.redeemed);
+      $('account-finished-card').classList.toggle('hidden', !userState.redeemed);
+      $('card-prize-certificate').classList.toggle('hidden', !showCertificate);
+      $('card-locked-hint').classList.toggle('hidden', showCertificate);
+      $('locked-title').innerText = userState.redeemed ? '此帳號已核銷'
+        : verifiedCount === 3 ? '三關照片驗證成功' : '🔒 完成三關驗證後即可兌獎';
+      $('progress-summary').innerText = userState.redeemed ? '正在取得獎項紀錄…'
+        : !isLiffReady ? '正在載入此 LINE 帳號的進度，完成後即可拍照。'
+        : verifiedCount === 3 ? (awardMessage || '正在同步通關紀錄與獎品名稱…')
+        : `目前進度：${verifiedCount} / 3 關。每關都需拍照並驗證成功。`;
+      $('btn-retry-sync').classList.toggle('hidden', showCertificate || (isLiffReady && verifiedCount < 3));
+      $('btn-retry-sync').disabled = Boolean(syncRequest);
+      $('certificate-title').innerText = userState.redeemed ? '此帳號已完成兌換' : '恭喜完成 3 大聖誕手勢任務！';
+      const button = $('btn-staff-confirm');
+      button.classList.toggle('hidden', !ready);
+      button.disabled = !ready || redeemBusy || checkingRedemption;
+      button.innerText = checkingRedemption ? '正在查詢核銷結果…' : redeemBusy ? '核銷中…'
+        : redemptionUnknown ? '重新查詢核銷結果' : '【店員專用】確認打卡並核銷';
+      $('redeem-status').innerText = userState.redeemed ? '' : redemptionMessage;
+      $('redeemed-success-box').classList.toggle('hidden', !userState.redeemed);
+      $('redeemed-success-title').innerText = justRedeemed
+        ? '✅ 核銷成功，請發放「' + userState.prize + '」。' : '此帳號已有核銷紀錄，請勿重複發放。';
+      $('display-redeem-time').innerText = userState.redeemTime ? '核銷時間：' + userState.redeemTime : '';
+      $('account-redeemed-time').innerText = userState.redeemTime ? '核銷時間：' + userState.redeemTime : '已核銷';
+      if (showCertificate && !certificateShown && !userState.redeemed) {
+        $('card-prize-certificate').scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+      certificateShown = showCertificate;
     }
 
     function getMediaPipe() {
@@ -256,201 +411,10 @@
       });
     }
 
-    function triggerCamera(taskIndex) {
-      if (!isLiffReady || !currentUserId) {
-        alert('正在驗證 LINE 登入狀態，請稍候再點擊拍照。');
-        return;
-      }
-      if (userState.redeemed) {
-        alert('此 LINE 帳號已完成活動並領取獎項，每人限參加一次。');
-        return;
-      }
-      document.getElementById('file-' + taskIndex).click();
-    }
-
-    window.onload = function() {
-      setInterval(() => {
-        const timerEl = document.getElementById('live-timer');
-        if (timerEl) timerEl.innerText = '憑證驗證時間：' + new Date().toLocaleTimeString();
-      }, 1000);
-
-      window.addEventListener('online', () => {
-        if (currentUserId) syncProgress();
-      });
-
-      setInterval(() => {
-        if (currentUserId && pendingUploads.size && !document.hidden) flushPendingUploads();
-      }, 30000);
-
-      const banner = document.getElementById('sync-banner');
-
-      liff.init({ liffId: LIFF_ID }).then(async () => {
-        if (!liff.isLoggedIn()) {
-          liff.login();
-          return;
-        }
-
-        const profile = await liff.getProfile();
-        currentUserId = profile.userId;
-        currentUserName = profile.displayName;
-        loadLocalState();
-        isLiffReady = true;
-        document.getElementById('user-info').innerText = `你好，${currentUserName}！`;
-        banner.innerText = '✓ LINE 已連線，正在同步雲端紀錄...';
-
-        if (await syncProgress()) {
-          banner.classList.add('hidden');
-        } else {
-          banner.innerText = '雲端紀錄尚未同步，請確認連線後重新整理。';
-        }
-      }).catch(() => {
-        banner.className = 'bg-red-600 text-white text-xs font-bold py-1.5 px-4 text-center sticky top-0 z-40';
-        banner.innerText = '⚠️ LINE 驗證較慢，請確認網路訊號或重新整理';
-      });
-    };
-
-    function isChecked(value) {
-      return value === true || value === 1 || String(value).toLowerCase() === 'true';
-    }
-
-    function prizeName(value) {
-      return typeof value === 'string' ? value.trim() : '';
-    }
-
-    async function syncProgress() {
-      if (!currentUserId) return false;
-      try {
-        const res = await callBackend({
-          action: 'getProgress',
-          userId: currentUserId,
-          userName: currentUserName
-        });
-
-        if (!res || res.error || res.success === false || res.redeemed == null) return false;
-
-        for (const task of [1, 2, 3]) {
-          const key = 'task' + task;
-          if (isChecked(res[key])) confirmedTasks.add(task);
-          userState[key] = confirmedTasks.has(task) || pendingUploads.has(task);
-        }
-
-        userState.allCleared = userState.task1 && userState.task2 && userState.task3;
-
-        if (isChecked(res.redeemed)) {
-          userState.redeemed = true;
-          if (!userState.prize) userState.prize = prizeName(res.prize);
-          if (res.redeemTime) userState.redeemTime = res.redeemTime;
-        }
-
-        saveLocalState();
-        renderUI();
-        flushPendingUploads();
-        return true;
-      } catch (e) {
-        console.warn('雲端進度尚未同步', e);
-        return false;
-      }
-    }
-
-    function queueUpload(payload) {
-      const task = payload.taskIndex;
-      pendingUploads.set(task, payload);
-      try {
-        localStorage.setItem(pendingKey(task), JSON.stringify(payload));
-      } catch (e) {}
-      flushPendingUploads();
-    }
-
-    async function sendTask(task, payload) {
-      try {
-        const res = await callBackend(payload, 30000);
-        if (!res || !isChecked(res.success)) return;
-
-        confirmedTasks.add(task);
-        if (res.photoSaved === false) return;
-
-        pendingUploads.delete(task);
-        try {
-          localStorage.removeItem(pendingKey(task));
-        } catch (e) {}
-      } catch (e) {
-        // 保留這筆任務，恢復連線後補傳。
-      }
-    }
-
-    function flushPendingUploads() {
-      for (const [task, payload] of pendingUploads) {
-        if (!inFlight.has(task)) {
-          const request = sendTask(task, payload).finally(() => inFlight.delete(task));
-          inFlight.set(task, request);
-        }
-      }
-      return Promise.all(Array.from(inFlight.values()));
-    }
-
-    function renderUI() {
-      const prizeEl = document.getElementById('display-prize-name');
-      prizeEl.innerText = userState.redeemed
-        ? (userState.prize || '已核銷，獎項待查。請櫃檯核對兌獎紀錄。')
-        : '待櫃檯確認';
-
-      if (userState.redeemed) {
-        document.getElementById('task-group').classList.add('hidden');
-        document.getElementById('card-locked-hint').classList.add('hidden');
-        document.getElementById('account-finished-card').classList.remove('hidden');
-        document.getElementById('card-prize-certificate').classList.remove('hidden');
-        document.getElementById('btn-staff-confirm').classList.add('hidden');
-        document.getElementById('redeemed-success-box').classList.remove('hidden');
-
-        document.getElementById('display-redeem-time').innerText =
-          userState.redeemTime ? '核銷時間：' + userState.redeemTime : '';
-
-        document.getElementById('account-redeemed-time').innerText =
-          userState.redeemTime ? '核銷時間：' + userState.redeemTime : '已核銷';
-        return;
-      }
-
-      document.getElementById('task-group').classList.remove('hidden');
-      document.getElementById('account-finished-card').classList.add('hidden');
-
-      const buttonLabels = ['', '📸 拍照驗證五指手掌', '📸 拍照驗證剪刀手', '📸 拍照驗證握拳'];
-      let passedCount = 0;
-
-      for (const i of [1, 2, 3]) {
-        const badge = document.getElementById('badge-' + i);
-        const btn = document.getElementById('btn-' + i);
-        const resDiv = document.getElementById('result-' + i);
-
-        if (userState['task' + i]) {
-          passedCount++;
-          badge.className = 'text-xs px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-700 font-bold shrink-0';
-          badge.innerText = '✓ 已通過';
-          btn.className = 'w-full py-2.5 bg-emerald-600 text-white font-extrabold rounded-xl text-sm shadow cursor-default';
-          btn.innerText = '✓ 本關已通過';
-          btn.disabled = true;
-          resDiv.className = 'hidden';
-          resDiv.innerText = '';
-        } else {
-          badge.className = 'text-xs px-2.5 py-1 rounded-full bg-gray-200 text-gray-600 font-bold shrink-0';
-          badge.innerText = '未完成';
-          btn.className = 'w-full py-2.5 bg-red-600 hover:bg-red-700 text-white font-bold rounded-xl text-sm transition';
-          btn.innerText = buttonLabels[i];
-          btn.disabled = false;
-        }
-      }
-
-      document.getElementById('progress-summary').innerText =
-        `目前進度：${passedCount} / 3 關。完成 3 項任務即可出示領獎！`;
-
-      if (userState.allCleared) {
-        document.getElementById('card-locked-hint').classList.add('hidden');
-        document.getElementById('card-prize-certificate').classList.remove('hidden');
-        document.getElementById('btn-staff-confirm').classList.remove('hidden');
-        document.getElementById('redeemed-success-box').classList.add('hidden');
-      } else {
-        document.getElementById('card-locked-hint').classList.remove('hidden');
-        document.getElementById('card-prize-certificate').classList.add('hidden');
-      }
+    function triggerCamera(task) {
+      if (!isLiffReady || !currentUserId || analyzingTask || userState.redeemed) return;
+      if (confirmedTasks.has(task) || validatedTasks.has(task)) return;
+      $('file-' + task).click();
     }
 
     function dist(p1, p2) {
@@ -537,206 +501,128 @@
       return { passed: false, reason: '手勢不符，請重新比對拍攝。' };
     }
 
+    function scaledCanvas(image, maxSize) {
+      const ratio = Math.min(1, maxSize / Math.max(image.width, image.height));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(image.width * ratio));
+      canvas.height = Math.max(1, Math.round(image.height * ratio));
+      canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
+      return canvas;
+    }
+
     async function processHandGesture(taskIndex, event) {
+      const task = Number(taskIndex);
       const file = event.target.files[0];
       event.target.value = '';
-      if (!file) return;
-
-      if (analyzingGesture) {
-        alert('上一張照片正在辨識，完成後再拍下一關。');
-        return;
-      }
-      analyzingGesture = true;
-
-      const btn = document.getElementById('btn-' + taskIndex);
-      const resDiv = document.getElementById('result-' + taskIndex);
-      btn.innerText = '正在辨識手勢中...';
-      btn.disabled = true;
-      resDiv.className = 'text-xs mt-2 font-medium text-amber-600 block';
-      resDiv.innerText = '正在分析手部動作，請稍候...';
-
-      let hands;
+      if (!file || !TASKS.includes(task) || !currentUserId || !isLiffReady || analyzingTask ||
+          userState.redeemed || confirmedTasks.has(task) || validatedTasks.has(task)) return;
+      analyzingTask = task;
+      taskMessages.delete(task);
+      renderUI();
+      let url, hands;
       try {
         hands = await getMediaPipe();
+        const photo = new Image();
+        url = URL.createObjectURL(file);
+        await new Promise((resolve, reject) => {
+          photo.onload = resolve;
+          photo.onerror = () => reject(new Error('照片讀取失敗，請重拍。'));
+          photo.src = url;
+        });
+        let detection;
+        hands.onResults(result => { detection = result; });
+        await hands.send({ image: scaledCanvas(photo, 480) });
+        const hand = detection?.multiHandLandmarks?.[0];
+        if (!hand) throw new Error('未能清楚辨識手掌，請對準鏡頭重拍。');
+        const verdict = checkGestureGeometry(task, hand);
+        if (!verdict.passed) throw new Error(verdict.reason);
+        // 此次驗證只更新此次拍攝的關卡，不能帶過其他兩關。
+        const imageBase64 = scaledCanvas(photo, 300).toDataURL('image/jpeg', 0.5);
+        validatedTasks.add(task);
+        queueUpload({
+          action: 'recordSuccess', userId: currentUserId, userName: currentUserName,
+          taskIndex: task, imageBase64, validationVersion: VALIDATION_VERSION
+        });
       } catch (err) {
-        analyzingGesture = false;
-        resDiv.className = 'text-xs mt-2 font-medium text-red-600 block';
-        resDiv.innerText = '❌ ' + err.message;
-        btn.innerText = '📸 重新拍攝驗證';
-        btn.disabled = false;
-        return;
+        taskMessages.set(task, err.message || '照片辨識失敗，請重拍。');
+      } finally {
+        if (hands) hands.onResults(() => {});
+        if (url) URL.revokeObjectURL(url);
+        analyzingTask = 0;
+        renderUI();
       }
+    }
 
-      function failPhoto() {
-        analyzingGesture = false;
-        btn.disabled = false;
-        btn.innerText = '📸 重新拍攝驗證';
-        resDiv.innerText = '照片讀取或辨識失敗，請重拍。';
-      }
-
-      const reader = new FileReader();
-      reader.onerror = failPhoto;
-
-      reader.onload = function(e) {
-        const img = new Image();
-        img.onerror = failPhoto;
-
-        img.onload = async function() {
-          const canvas = document.createElement('canvas');
-          let width = img.width;
-          let height = img.height;
-          const maxDim = 480;
-
-          if (width > maxDim || height > maxDim) {
-            if (width > height) {
-              height = Math.round((height * maxDim) / width);
-              width = maxDim;
-            } else {
-              width = Math.round((width * maxDim) / height);
-              height = maxDim;
-            }
-          }
-
-          canvas.width = width;
-          canvas.height = height;
-          canvas.getContext('2d').drawImage(img, 0, 0, width, height);
-
-          const thumbCanvas = document.createElement('canvas');
-          const thumbMax = 300;
-          let tW = width;
-          let tH = height;
-
-          if (tW > thumbMax || tH > thumbMax) {
-            if (tW > tH) {
-              tH = Math.round((tH * thumbMax) / tW);
-              tW = thumbMax;
-            } else {
-              tW = Math.round((tW * thumbMax) / tH);
-              tH = thumbMax;
-            }
-          }
-
-          thumbCanvas.width = tW;
-          thumbCanvas.height = tH;
-          thumbCanvas.getContext('2d').drawImage(img, 0, 0, tW, tH);
-          const imageBase64 = thumbCanvas.toDataURL('image/jpeg', 0.5);
-
-          hands.onResults(results => {
-            if (!results.multiHandLandmarks || results.multiHandLandmarks.length === 0) {
-              resDiv.className = 'text-xs mt-2 font-medium text-red-600 block';
-              resDiv.innerText = '❌ 未能清楚辨識手掌，請對準鏡頭重拍！';
-              btn.innerText = '📸 重新拍攝驗證';
-              btn.disabled = false;
-              return;
-            }
-
-            const verdict = checkGestureGeometry(taskIndex, results.multiHandLandmarks[0]);
-            if (!verdict.passed) {
-              resDiv.className = 'text-xs mt-2 font-medium text-red-600 block';
-              resDiv.innerText = '❌ ' + verdict.reason;
-              btn.innerText = '📸 重新拍攝驗證';
-              btn.disabled = false;
-              return;
-            }
-
-            userState['task' + taskIndex] = true;
-            userState.allCleared = userState.task1 && userState.task2 && userState.task3;
-            saveLocalState();
-            renderUI();
-
-            queueUpload({
-              action: 'recordSuccess',
-              userId: currentUserId,
-              userName: currentUserName,
-              taskIndex: taskIndex,
-              imageBase64: imageBase64
-            });
-          });
-
-          try {
-            await hands.send({ image: canvas });
-          } catch (err) {
-            failPhoto();
-          } finally {
-            analyzingGesture = false;
-          }
-        };
-
-        img.src = e.target.result;
-      };
-
-      reader.readAsDataURL(file);
+    async function checkRedemptionStatus() {
+      if (!currentUserId || checkingRedemption || userState.redeemed) return;
+      checkingRedemption = true;
+      redemptionMessage = '正在確認核銷結果。';
+      renderUI();
+      try {
+        if (syncRequest) await syncRequest;
+        if (!userState.redeemed && redemptionUnknown) await syncProgress();
+        if (!userState.redeemed && redemptionUnknown) {
+          redemptionMessage = '連線尚未恢復，核銷結果仍未確認。請按「重新查詢核銷結果」。';
+        }
+      } finally { checkingRedemption = false; renderUI(); }
     }
 
     async function handleStaffConfirm() {
-      if (checkingRedemption || userState.redeemed) return;
-
-      if (!currentUserId || !userState.allCleared) {
-        alert('請先登入 LINE 並完成三項任務。');
-        return;
-      }
-
-      if (!confirm('【工作人員確認】已查驗三關通關與社群打卡？\n核銷後，請依畫面顯示的獎項發放。')) return;
-
-      checkingRedemption = true;
-      const btn = document.getElementById('btn-staff-confirm');
-      btn.disabled = true;
-      btn.innerText = '正在確認核銷紀錄…';
-
+      if (redeemBusy || checkingRedemption || userState.redeemed) return;
+      if (redemptionUnknown) { await checkRedemptionStatus(); return; }
+      if (!canRedeem()) return;
+      redeemBusy = true;
+      redeemAttempt++;
+      redemptionMessage = '';
+      renderUI();
       try {
-        const synced = await syncProgress();
-        if (!synced) {
-          alert('暫時查不到兌獎紀錄。請先保留禮品，確認連線後再試。');
-          return;
-        }
-
-        if (userState.redeemed) {
-          alert('此帳號已有核銷紀錄，請核對畫面及現場領取情況。');
-          return;
-        }
-
-        if (confirmedTasks.size < 3 && pendingUploads.size) {
-          btn.innerText = '正在補傳通關紀錄…';
-          await flushPendingUploads();
-        }
-
-        if (confirmedTasks.size < 3) {
-          await syncProgress();
-          alert('櫃檯尚未確認三關進度，請核對畫面後再試。');
-          return;
-        }
-
+        // 後台會再次檢查三關、獎項及是否已核銷，並在同一把鎖內寫入紀錄。
         const res = await callBackend({ action: 'redeem', userId: currentUserId });
-
-        if (!res || !isChecked(res.success)) {
-          await syncProgress();
-          alert(userState.redeemed
-            ? '此帳號已有核銷紀錄，請核對畫面及現場領取情況。'
-            : (res?.message || '尚未確認核銷，請核對兌獎紀錄後再試。'));
-          return;
+        if (res && isChecked(res.redeemed)) {
+          justRedeemed = isChecked(res.success) && !isChecked(res.alreadyRedeemed);
+          applyServerState(res);
+        } else {
+          redemptionUnknown = true;
+          await checkRedemptionStatus();
         }
-
-        userState.redeemed = true;
-        userState.prize = prizeName(res.prize);
-        userState.redeemTime = res.time || res.redeemTime || '';
-
-        if (!userState.prize) await syncProgress();
-        renderUI();
-
-        alert(userState.prize
-          ? '✅ 核銷成功！請發放「' + userState.prize + '」。'
-          : '帳號已核銷，後台尚未提供獎項。請先保留禮品並查核兌獎紀錄。');
-      } catch (e) {
-        await syncProgress();
-        alert(userState.redeemed
-          ? '後台已有核銷紀錄，請核對畫面及現場領取情況。'
-          : '尚未取得核銷結果。請先保留禮品，核對兌獎紀錄後再試。');
-      } finally {
-        checkingRedemption = false;
-        btn.disabled = false;
-        btn.innerText = '【店員專用】確認打卡並核銷';
-      }
+      } catch (err) {
+        // 回應遺失時只查詢，不自動再次核銷，也不假裝成功。
+        redemptionUnknown = true;
+        await checkRedemptionStatus();
+      } finally { redeemBusy = false; renderUI(); }
     }
+
+    function retryPending() {
+      if (!currentUserId || document.hidden || redeemBusy || checkingRedemption) return;
+      flushPendingUploads();
+      if (redemptionUnknown) checkRedemptionStatus();
+      else if (!isLiffReady || (!userState.prize && (userState.allCleared || userState.redeemed))) syncProgress();
+    }
+
+    window.onload = async function() {
+      renderUI();
+      try {
+        await liff.init({ liffId: LIFF_ID });
+        if (!liff.isLoggedIn()) { liff.login(); return; }
+        const profile = await liff.getProfile();
+        currentUserId = profile.userId;
+        currentUserName = profile.displayName;
+        $('user-info').innerText = '你好，' + currentUserName + '！';
+        loadLocalState();
+        // 先取得帳號既有進度，再開放拍照，避免拍第一張時才突然載入舊通關紀錄。
+        if (await syncProgress()) flushPendingUploads();
+        else $('sync-banner').innerText = '進度尚未同步，請按「重新同步進度」或確認連線。';
+      } catch (err) {
+        $('sync-banner').innerText = 'LINE 驗證尚未完成，請確認連線後重新整理。';
+      }
+      renderUI();
+    };
+    window.addEventListener('online', retryPending);
+    document.addEventListener('visibilitychange', retryPending);
+    setInterval(retryPending, 7000);
+    setInterval(() => {
+      $('live-timer').innerText = '憑證驗證時間：' + new Date().toLocaleTimeString('zh-TW');
+    }, 1000);
   </script>
 </body>
 </html>
